@@ -1,6 +1,6 @@
 # Halftone
 
-A digital-goods storefront with Nano checkout through Nanswap Pay, plus a password-protected admin area. Node 22.13+, Express 5, SQLite (built into Node), no build step.
+A digital-goods storefront with Nano checkout through Nanswap Pay, plus a password-protected admin area. Node 22.13+, Express 5, PostgreSQL (file bytes are stored in the database), no build step.
 
 ## Run locally
 
@@ -8,7 +8,7 @@ A digital-goods storefront with Nano checkout through Nanswap Pay, plus a passwo
 npm install
 cp .env.example .env     # then fill in the values
 npm start                # http://localhost:3000
-npm test
+npm test                 # needs DATABASE_URL pointing at a PostgreSQL server
 ```
 
 ## Configuration
@@ -18,7 +18,7 @@ All secrets and settings come from environment variables. Locally, put them in `
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `APP_URL` | Yes in production | Public URL of the store, e.g. `https://store.example.com`. Used for Nanswap webhooks. |
-| `DATA_DIR` | Recommended | Database and product files. Set to `/data` on Railway with a volume. |
+| `DATABASE_URL` | Yes | PostgreSQL connection string. On Railway, reference the Postgres service's `DATABASE_URL`. |
 | `ADMIN_EMAIL` | Yes | The only email allowed to create the admin account. |
 | `ADMIN_SIGNUP_CODE` | Yes | Second secret required to create the admin account. Use a long random string. |
 | `NANSWAP_PAY_API_KEY` | Yes for checkout | Sent as `x-nanswap-pay-key` when creating invoices. |
@@ -47,10 +47,10 @@ In the Nanswap dashboard, set the webhook URL to `https://<your-domain>/api/webh
 ## Deploy on Railway
 
 1. Push this repo to GitHub, then create a Railway project from it.
-2. Add a volume mounted at `/data`.
-3. Set the variables above, with `NODE_ENV=production`, `DATA_DIR=/data`, and `APP_URL` set to the Railway domain (or your custom domain).
+2. Add a PostgreSQL service to the project. No volume is needed: product files are stored in the database.
+3. Set the variables above, with `NODE_ENV=production`, `DATABASE_URL` referenced from the Postgres service, and `APP_URL` set to the Railway domain (or your custom domain).
 4. Railway uses `railway.json`: it starts `node src/server.js` and checks `/api/health`.
 
 ## Products
 
-Six starter products are seeded from `seed/files` on first start. Add or replace products in the admin area. Uploads are stored in `DATA_DIR/files`.
+Six starter products are seeded from `seed/files` on first start. Add or replace products in the admin area. Uploads are stored in the `stored_files` table in PostgreSQL.

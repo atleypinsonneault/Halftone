@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   HttpError,
   centsToAmount,
@@ -12,6 +10,7 @@ import {
   truncate,
 } from './util.js';
 import { mapPaymentStatus, NanswapError } from './nanswap.js';
+import { hasStoredFile, isUniqueViolation, withTransaction } from './db.js';
 
 const PUBLIC_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const ORDER_NUMBER_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -49,18 +48,6 @@ function optionalText(value, maxLength) {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   const text = String(value).trim();
   return text ? text.slice(0, maxLength) : null;
-}
-
-function isUniqueConstraintError(err) {
-  return /UNIQUE constraint failed|PRIMARY KEY/i.test(String(err?.message || ''));
-}
-
-function resolveStoredFile(filesDir, relativePath) {
-  if (typeof relativePath !== 'string' || relativePath === '' || relativePath.includes('\0')) return null;
-  const base = path.resolve(filesDir);
-  const resolved = path.resolve(base, relativePath);
-  if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;
-  return resolved;
 }
 
 /**
@@ -105,33 +92,31 @@ function serializePublicOrder(order, items, settings = null) {
   };
 }
 
+async function getOrderRow(exec, id, { forUpdate = false } = {}) {
+  const { rows } = await exec.query(`SELECT * FROM orders WHERE id = $1${forUpdate ? ' FOR UPDATE' : ''}`, [id]);
+  return rows[0] || null;
+}
+
+async function getItems(exec, orderId) {
+  const { rows } = await exec.query('SELECT * FROM order_items WHERE order_id = $1 ORDER BY id ASC', [orderId]);
+  return rows;
+}
+
 export function createOrderService({ db, config, nanswap, logger = console }) {
   // Tracks the last time a public page polled the provider for a given order,
   // so failed syncs are throttled too (last_synced_at only records successes).
   const lastPollAttempt = new Map();
 
-  const statements = {
-    orderById: db.prepare('SELECT * FROM orders WHERE id = ?'),
-    itemsByOrder: db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC'),
-  };
-
-  function getOrderRow(id) {
-    return statements.orderById.get(id) || null;
+  async function markCreatingOrderFailed(orderId, message) {
+    await db.query(
+      `UPDATE orders SET status = 'failed', payment_status = 'error', last_error = $1, updated_at = $2
+        WHERE id = $3 AND status = 'creating'`,
+      [truncate(message, 500), nowIso(), orderId]
+    );
   }
 
-  function getItems(orderId) {
-    return statements.itemsByOrder.all(orderId);
-  }
-
-  function markCreatingOrderFailed(orderId, message) {
-    db.prepare(
-      `UPDATE orders SET status = 'failed', payment_status = 'error', last_error = ?, updated_at = ?
-        WHERE id = ? AND status = 'creating'`
-    ).run(truncate(message, 500), nowIso(), orderId);
-  }
-
-  function buildCreateResult(orderId) {
-    const order = getOrderRow(orderId);
+  async function buildCreateResult(orderId) {
+    const order = await getOrderRow(db, orderId);
     if (!order) throw new HttpError(500, 'The order could not be loaded.');
     const paymentUrl = order.status === 'pending' ? order.payment_link || null : null;
     return { token: order.public_token, orderNumber: order.order_number, paymentUrl };
@@ -162,8 +147,7 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     if (slugs.length === 0) throw new HttpError(400, 'Your cart is empty.');
     if (slugs.length > MAX_ORDER_ITEMS) throw new HttpError(400, 'Too many different items in one order.');
 
-    const placeholders = slugs.map(() => '?').join(',');
-    const found = db.prepare(`SELECT * FROM products WHERE slug IN (${placeholders})`).all(...slugs);
+    const { rows: found } = await db.query('SELECT * FROM products WHERE slug = ANY($1::text[])', [slugs]);
     const bySlug = new Map(found.map((row) => [row.slug, row]));
     const products = [];
     for (const slug of slugs) {
@@ -173,8 +157,7 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
           code: 'item_unavailable',
         });
       }
-      const absolutePath = resolveStoredFile(config.filesDir, product.file_path);
-      if (!absolutePath || !fs.existsSync(absolutePath)) {
+      if (!(await hasStoredFile(db, product.file_path))) {
         logger.error?.(`[orders] Product ${product.slug} is active but its file is missing.`);
         throw new HttpError(503, `"${product.title}" is temporarily unavailable. Please try again later.`);
       }
@@ -188,50 +171,47 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     const currency = config.currency;
     const publicToken = randomToken(24);
     const now = nowIso();
-    const insertItem = db.prepare(
-      `INSERT INTO order_items
-        (order_id, product_id, slug, title, price_cents, file_name, file_path, file_size, download_token, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
 
     let orderId = null;
     let orderNumber = '';
     for (let attempt = 0; attempt < 6 && orderId === null; attempt++) {
       orderNumber = generateOrderNumber();
       try {
-        db.exec('BEGIN IMMEDIATE');
-        const result = db
-          .prepare(
+        orderId = await withTransaction(db, async (client) => {
+          const { rows } = await client.query(
             `INSERT INTO orders
               (order_number, public_token, email, status, payment_status, currency, subtotal_cents, created_at, updated_at)
-             VALUES (?, ?, ?, 'creating', 'creating', ?, ?, ?, ?)`
-          )
-          .run(orderNumber, publicToken, normalizedEmail, currency, subtotalCents, now, now);
-        const newId = Number(result.lastInsertRowid);
-        for (const product of products) {
-          insertItem.run(
-            newId,
-            product.id,
-            product.slug,
-            product.title,
-            product.price_cents,
-            product.file_name,
-            product.file_path,
-            product.file_size,
-            randomToken(24),
-            now
+             VALUES ($1, $2, $3, 'creating', 'creating', $4, $5, $6, $6)
+             RETURNING id`,
+            [orderNumber, publicToken, normalizedEmail, currency, subtotalCents, now]
           );
-        }
-        db.exec('COMMIT');
-        orderId = newId;
+          const newId = Number(rows[0].id);
+          for (const product of products) {
+            await client.query(
+              `INSERT INTO order_items
+                (order_id, product_id, slug, title, price_cents, file_name, file_path, file_size, download_token, created_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+              [
+                newId,
+                product.id,
+                product.slug,
+                product.title,
+                product.price_cents,
+                product.file_name,
+                product.file_path,
+                product.file_size,
+                randomToken(24),
+                now,
+              ]
+            );
+          }
+          return newId;
+        });
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          /* ignore rollback errors */
+        if (isUniqueViolation(err)) {
+          orderId = null;
+          continue;
         }
-        orderId = null;
-        if (isUniqueConstraintError(err)) continue;
         throw err;
       }
     }
@@ -256,8 +236,8 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     } catch (err) {
       const message = err instanceof NanswapError ? err.message : 'Unexpected error while creating the invoice.';
       logger.error?.(`[orders] Nanswap invoice creation failed for ${orderNumber}: ${message}`);
-      markCreatingOrderFailed(orderId, message);
-      const freshOrder = getOrderRow(orderId);
+      await markCreatingOrderFailed(orderId, message);
+      const freshOrder = await getOrderRow(db, orderId);
       // A webhook might have confirmed the order while the create call was in flight.
       if (freshOrder && (freshOrder.status === 'completed' || freshOrder.status === 'refunded')) {
         return buildCreateResult(orderId);
@@ -289,8 +269,8 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
           : null;
     if (invoiceProblem) {
       logger.error?.(`[orders] Invalid Nanswap create response for ${orderNumber}: ${invoiceProblem}`);
-      markCreatingOrderFailed(orderId, invoiceProblem);
-      const freshOrder = getOrderRow(orderId);
+      await markCreatingOrderFailed(orderId, invoiceProblem);
+      const freshOrder = await getOrderRow(db, orderId);
       if (freshOrder && (freshOrder.status === 'completed' || freshOrder.status === 'refunded')) {
         return buildCreateResult(orderId);
       }
@@ -314,58 +294,60 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
 
     // Only move the order out of "creating" if no webhook beat us to it. If a
     // webhook already advanced the status, just fill in the invoice metadata.
-    const current = getOrderRow(orderId);
+    const current = await getOrderRow(db, orderId);
     if (!current) throw new HttpError(500, 'The order could not be loaded.');
     if (current.status === 'creating') {
       const nowAfter = nowIso();
       const paidAt = mapped === 'completed' ? nowAfter : null;
       const refundedAt = mapped === 'refunded' ? nowAfter : null;
-      db.prepare(
+      await db.query(
         `UPDATE orders
-            SET status = ?, payment_status = ?, nanswap_invoice_id = ?, payment_link = ?,
-                payin_currency = ?, payin_address = ?, expected_amount_from = ?, payout_currency = ?,
-                expires_at = ?, paid_at = COALESCE(paid_at, ?), refunded_at = COALESCE(refunded_at, ?),
-                last_error = NULL, last_synced_at = ?, updated_at = ?
-          WHERE id = ? AND status = 'creating'`
-      ).run(
-        mapped,
-        truncate(rawStatus, 64),
-        invoiceFields.invoice_id,
-        invoiceFields.payment_link,
-        invoiceFields.payin_currency,
-        invoiceFields.payin_address,
-        invoiceFields.expected_amount_from,
-        invoiceFields.payout_currency,
-        invoiceFields.expires_at,
-        paidAt,
-        refundedAt,
-        syncedAt,
-        nowAfter,
-        orderId
+            SET status = $1, payment_status = $2, nanswap_invoice_id = $3, payment_link = $4,
+                payin_currency = $5, payin_address = $6, expected_amount_from = $7, payout_currency = $8,
+                expires_at = $9, paid_at = COALESCE(paid_at, $10), refunded_at = COALESCE(refunded_at, $11),
+                last_error = NULL, last_synced_at = $12, updated_at = $13
+          WHERE id = $14 AND status = 'creating'`,
+        [
+          mapped,
+          truncate(rawStatus, 64),
+          invoiceFields.invoice_id,
+          invoiceFields.payment_link,
+          invoiceFields.payin_currency,
+          invoiceFields.payin_address,
+          invoiceFields.expected_amount_from,
+          invoiceFields.payout_currency,
+          invoiceFields.expires_at,
+          paidAt,
+          refundedAt,
+          syncedAt,
+          nowAfter,
+          orderId,
+        ]
       );
     } else {
-      db.prepare(
+      await db.query(
         `UPDATE orders
-            SET nanswap_invoice_id = COALESCE(nanswap_invoice_id, ?),
-                payment_link = COALESCE(payment_link, ?),
-                payin_currency = COALESCE(payin_currency, ?),
-                payin_address = COALESCE(payin_address, ?),
-                expected_amount_from = COALESCE(expected_amount_from, ?),
-                payout_currency = COALESCE(payout_currency, ?),
-                expires_at = COALESCE(expires_at, ?),
+            SET nanswap_invoice_id = COALESCE(nanswap_invoice_id, $1),
+                payment_link = COALESCE(payment_link, $2),
+                payin_currency = COALESCE(payin_currency, $3),
+                payin_address = COALESCE(payin_address, $4),
+                expected_amount_from = COALESCE(expected_amount_from, $5),
+                payout_currency = COALESCE(payout_currency, $6),
+                expires_at = COALESCE(expires_at, $7),
                 last_error = NULL,
-                last_synced_at = ?
-          WHERE id = ?`
-      ).run(
-        invoiceFields.invoice_id,
-        invoiceFields.payment_link,
-        invoiceFields.payin_currency,
-        invoiceFields.payin_address,
-        invoiceFields.expected_amount_from,
-        invoiceFields.payout_currency,
-        invoiceFields.expires_at,
-        syncedAt,
-        orderId
+                last_synced_at = $8
+          WHERE id = $9`,
+        [
+          invoiceFields.invoice_id,
+          invoiceFields.payment_link,
+          invoiceFields.payin_currency,
+          invoiceFields.payin_address,
+          invoiceFields.expected_amount_from,
+          invoiceFields.payout_currency,
+          invoiceFields.expires_at,
+          syncedAt,
+          orderId,
+        ]
       );
     }
 
@@ -374,10 +356,18 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
 
   /**
    * Applies a provider status payload (webhook or GET /order refresh) to an
-   * order. Synchronous by design: there is no await between re-reading the
-   * order and writing the update, so concurrent requests cannot interleave.
+   * order. The order row is locked (SELECT ... FOR UPDATE) for the whole
+   * read-validate-write, so concurrent deliveries cannot interleave.
    */
-  function applyProviderUpdate(order, payload, { source = 'webhook', strict = true } = {}) {
+  function applyProviderUpdate(orderId, payload, { source = 'webhook', strict = true } = {}) {
+    return withTransaction(db, async (client) => {
+      const order = await getOrderRow(client, orderId, { forUpdate: true });
+      if (!order) throw new HttpError(404, 'Order not found.');
+      return applyPayloadToOrder(client, order, payload, { source, strict });
+    });
+  }
+
+  async function applyPayloadToOrder(client, order, payload, { source, strict }) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new HttpError(400, 'Invalid payment payload.');
     }
@@ -466,39 +456,40 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
       expires_at: normalizeDate(payload.expireAt) || order.expires_at || null,
     };
 
-    db.prepare(
+    await client.query(
       `UPDATE orders
-          SET status = ?, payment_status = ?, nanswap_invoice_id = ?, payment_link = ?,
-              payin_currency = ?, payin_address = ?, expected_amount_from = ?, payout_currency = ?,
-              payout_hash = ?, expires_at = ?, paid_at = ?, refunded_at = ?,
-              last_error = NULL, last_synced_at = ?, updated_at = ?
-        WHERE id = ?`
-    ).run(
-      nextStatus,
-      truncate(nextPaymentStatus, 64),
-      nextValues.nanswap_invoice_id,
-      nextValues.payment_link,
-      nextValues.payin_currency,
-      nextValues.payin_address,
-      nextValues.expected_amount_from,
-      nextValues.payout_currency,
-      nextValues.payout_hash,
-      nextValues.expires_at,
-      paidAt,
-      refundedAt,
-      now,
-      now,
-      order.id
+          SET status = $1, payment_status = $2, nanswap_invoice_id = $3, payment_link = $4,
+              payin_currency = $5, payin_address = $6, expected_amount_from = $7, payout_currency = $8,
+              payout_hash = $9, expires_at = $10, paid_at = $11, refunded_at = $12,
+              last_error = NULL, last_synced_at = $13, updated_at = $14
+        WHERE id = $15`,
+      [
+        nextStatus,
+        truncate(nextPaymentStatus, 64),
+        nextValues.nanswap_invoice_id,
+        nextValues.payment_link,
+        nextValues.payin_currency,
+        nextValues.payin_address,
+        nextValues.expected_amount_from,
+        nextValues.payout_currency,
+        nextValues.payout_hash,
+        nextValues.expires_at,
+        paidAt,
+        refundedAt,
+        now,
+        now,
+        order.id,
+      ]
     );
 
     if (changed) {
       logger.info?.(`[orders] ${order.order_number}: ${currentStatus} -> ${nextStatus} (${source}, provider status "${rawStatus}")`);
     }
-    return { changed, order: getOrderRow(order.id) };
+    return { changed, order: await getOrderRow(client, order.id) };
   }
 
   async function syncOrder(orderId) {
-    const initial = getOrderRow(orderId);
+    const initial = await getOrderRow(db, orderId);
     if (!initial) throw new HttpError(404, 'Order not found.');
     if (!nanswap.configured) {
       throw new HttpError(503, 'Nano payments are not configured on this server.', { code: 'payments_unavailable' });
@@ -513,7 +504,7 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     } catch (err) {
       const message = err instanceof NanswapError ? err.message : 'Unexpected error while refreshing the invoice.';
       logger.warn?.(`[orders] Sync failed for ${initial.order_number}: ${message}`);
-      db.prepare('UPDATE orders SET last_error = ? WHERE id = ?').run(truncate(message, 500), initial.id);
+      await db.query('UPDATE orders SET last_error = $1 WHERE id = $2', [truncate(message, 500), initial.id]);
       if (err instanceof NanswapError && err.code === 'not_configured') {
         throw new HttpError(503, 'Nano payments are not configured on this server.', { code: 'payments_unavailable' });
       }
@@ -523,10 +514,10 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     }
 
     // Re-read after the await: a webhook may have updated the order meanwhile.
-    const fresh = getOrderRow(initial.id);
+    const fresh = await getOrderRow(db, initial.id);
     if (!fresh) throw new HttpError(404, 'Order not found.');
     if (!invoice || typeof invoice !== 'object' || Array.isArray(invoice)) {
-      db.prepare('UPDATE orders SET last_error = ? WHERE id = ?').run('Nanswap returned an unexpected response.', fresh.id);
+      await db.query('UPDATE orders SET last_error = $1 WHERE id = $2', ['Nanswap returned an unexpected response.', fresh.id]);
       throw new HttpError(502, 'Could not refresh the payment status from Nanswap. Please try again shortly.', {
         code: 'sync_failed',
       });
@@ -534,13 +525,13 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     const partnerReference = optionalText(invoice.invoiceIdPartner, 200);
     if (partnerReference && partnerReference !== fresh.order_number) {
       const message = 'Nanswap returned an invoice that does not match this order.';
-      db.prepare('UPDATE orders SET last_error = ? WHERE id = ?').run(message, fresh.id);
+      await db.query('UPDATE orders SET last_error = $1 WHERE id = $2', [message, fresh.id]);
       throw new HttpError(502, message, { code: 'sync_failed' });
     }
-    return applyProviderUpdate(fresh, invoice, { source: 'sync', strict: false });
+    return applyProviderUpdate(fresh.id, invoice, { source: 'sync', strict: false });
   }
 
-  function processWebhook(payload) {
+  async function processWebhook(payload) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new HttpError(400, 'Invalid webhook payload.');
     }
@@ -550,8 +541,13 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     const invoiceId = invoiceRaw === undefined || invoiceRaw === null ? '' : String(invoiceRaw).trim();
     if (!invoiceId) throw new HttpError(400, 'Webhook payload is missing an invoice id.');
 
-    let order = partnerId ? db.prepare('SELECT * FROM orders WHERE order_number = ?').get(partnerId) : null;
-    if (!order) order = db.prepare('SELECT * FROM orders WHERE nanswap_invoice_id = ?').get(invoiceId);
+    let order = null;
+    if (partnerId) {
+      order = (await db.query('SELECT * FROM orders WHERE order_number = $1', [partnerId])).rows[0] || null;
+    }
+    if (!order) {
+      order = (await db.query('SELECT * FROM orders WHERE nanswap_invoice_id = $1 LIMIT 1', [invoiceId])).rows[0] || null;
+    }
     if (!order) {
       throw new HttpError(404, 'No order matches this payment. If you are testing from the Nanswap dashboard, use an invoice created by this store.');
     }
@@ -561,7 +557,8 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     if (order.nanswap_invoice_id && order.nanswap_invoice_id !== invoiceId) {
       throw new HttpError(400, 'Payment invoice id does not match this order.');
     }
-    return applyProviderUpdate(order, payload, { source: 'webhook', strict: true });
+    // applyProviderUpdate re-reads and re-validates the order under a row lock.
+    return applyProviderUpdate(order.id, payload, { source: 'webhook', strict: true });
   }
 
   function shouldPollSync(order) {
@@ -577,7 +574,7 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
 
   async function getPublicOrderByToken(token) {
     if (typeof token !== 'string' || !PUBLIC_TOKEN_RE.test(token)) return null;
-    let order = db.prepare('SELECT * FROM orders WHERE public_token = ?').get(token);
+    let order = (await db.query('SELECT * FROM orders WHERE public_token = $1', [token])).rows[0] || null;
     if (!order) return null;
     if (shouldPollSync(order)) {
       lastPollAttempt.set(order.id, Date.now());
@@ -586,15 +583,15 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
       } catch (err) {
         logger.warn?.(`[orders] Background sync for ${order.order_number} failed: ${err?.message || err}`);
       }
-      order = getOrderRow(order.id) || order;
+      order = (await getOrderRow(db, order.id)) || order;
     }
-    return serializePublicOrder(order, getItems(order.id));
+    return serializePublicOrder(order, await getItems(db, order.id));
   }
 
-  function getAdminOrder(orderId) {
-    const order = getOrderRow(orderId);
+  async function getAdminOrder(orderId) {
+    const order = await getOrderRow(db, orderId);
     if (!order) return null;
-    const items = getItems(orderId);
+    const items = await getItems(db, orderId);
     return {
       id: order.id,
       orderNumber: order.order_number,

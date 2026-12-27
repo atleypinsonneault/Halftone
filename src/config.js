@@ -89,7 +89,15 @@ export function loadConfig(env = process.env) {
     throw new Error('NANSWAP_PAY_API_BASE must start with http:// or https://.');
   }
 
-  const dataDir = path.resolve(envString(env.DATA_DIR, path.join(ROOT_DIR, 'data')));
+  const databaseUrl = envString(env.DATABASE_URL, '');
+  if (!databaseUrl) {
+    throw new Error(
+      'DATABASE_URL is required. Add the PostgreSQL connection string from your Railway Postgres service (Variables tab).'
+    );
+  }
+  if (!/^postgres(ql)?:\/\//i.test(databaseUrl)) {
+    throw new Error('DATABASE_URL must start with postgresql:// or postgres://.');
+  }
 
   return Object.freeze({
     nodeEnv,
@@ -99,10 +107,8 @@ export function loadConfig(env = process.env) {
     callbackEligible: isPublicCallbackHost(appUrl),
     rootDir: ROOT_DIR,
     publicDir: path.join(ROOT_DIR, 'public'),
-    dataDir,
-    filesDir: path.join(dataDir, 'files'),
-    tmpDir: path.join(dataDir, 'tmp'),
-    dbPath: path.join(dataDir, 'halftone.sqlite'),
+    databaseUrl,
+    tmpDir: path.join(ROOT_DIR, 'data', 'tmp'),
     currency,
     storeName: envString(env.STORE_NAME, 'Halftone'),
     storeTagline: envString(env.STORE_TAGLINE, 'Small digital goods for people who make things for the web.'),
