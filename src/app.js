@@ -6,12 +6,17 @@ import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
 import { loadConfig } from './config.js';
 import {
+  deleteStoredFile,
   getStoreSettings,
+  getStoredFile,
+  isUniqueViolation,
   nextProductSortOrder,
   openDatabase,
+  putStoredFile,
   seedDatabase,
   setSetting,
   slugExists,
+  withTransaction,
 } from './db.js';
 import { createNanswapClient, verifyWebhookSignature } from './nanswap.js';
 import {
@@ -60,6 +65,7 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
 const ALLOWED_UPLOAD_LABEL = [...ALLOWED_UPLOAD_EXTENSIONS].map((ext) => ext.slice(1)).join(', ');
 const ORDER_STATUSES = ['creating', 'pending', 'completed', 'expired', 'underpaid', 'failed', 'refunded'];
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
+const SLUG_CONSTRAINT = 'products_slug_key';
 
 function asyncHandler(fn) {
   return (req, res, next) => {
@@ -67,17 +73,14 @@ function asyncHandler(fn) {
   };
 }
 
-function safeUnlink(filePath) {
+/** Removes the multer temp file. Uploaded bytes live in PostgreSQL, not on disk. */
+async function removeTmpFile(filePath) {
   if (!filePath) return;
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    /* ignore missing files and cleanup errors */
-  }
+  await fs.promises.unlink(filePath).catch(() => {});
 }
 
-function isUniqueConstraintError(err) {
-  return /UNIQUE constraint failed|PRIMARY KEY/i.test(String(err?.message || ''));
+function isSlugConflict(err) {
+  return isUniqueViolation(err) && err.constraint === SLUG_CONSTRAINT;
 }
 
 function sanitizeFileName(raw) {
@@ -271,17 +274,15 @@ function summarizeOrderRow(row) {
   };
 }
 
-export function createApp({ config: providedConfig, env = process.env, fetchImpl, logger = console } = {}) {
+export async function createApp({ config: providedConfig, env = process.env, fetchImpl, logger = console } = {}) {
   const config = providedConfig || loadConfig(env);
-  const db = openDatabase(config);
+  fs.mkdirSync(config.tmpDir, { recursive: true });
+
+  const db = await openDatabase(config);
   try {
-    seedDatabase(db, config, logger);
+    await seedDatabase(db, config, logger);
   } catch (err) {
-    try {
-      db.close();
-    } catch {
-      /* ignore */
-    }
+    await db.end().catch(() => {});
     throw err;
   }
 
@@ -290,14 +291,10 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
   const orders = createOrderService({ db, config, nanswap, logger });
 
   let closed = false;
-  function close() {
+  async function close() {
     if (closed) return;
     closed = true;
-    try {
-      db.close();
-    } catch {
-      /* ignore */
-    }
+    await db.end().catch(() => {});
   }
 
   const app = express();
@@ -378,21 +375,24 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
     res.json({ ok: true, service: 'halftone', time: nowIso() });
   });
 
-  app.get('/api/store', (req, res) => {
-    const settings = getStoreSettings(db, config);
-    const rows = db.prepare('SELECT * FROM products WHERE active = 1 ORDER BY sort_order ASC, id ASC').all();
-    res.json({
-      store: {
-        name: settings.storeName,
-        tagline: settings.tagline,
-        announcement: settings.announcement,
-        supportEmail: settings.supportEmail,
-      },
-      currency: config.currency,
-      paymentsEnabled: nanswap.configured,
-      products: rows.map((row) => serializePublicProduct(row, config.currency)),
-    });
-  });
+  app.get(
+    '/api/store',
+    asyncHandler(async (req, res) => {
+      const settings = await getStoreSettings(db, config);
+      const { rows } = await db.query('SELECT * FROM products WHERE active = 1 ORDER BY sort_order ASC, id ASC');
+      res.json({
+        store: {
+          name: settings.storeName,
+          tagline: settings.tagline,
+          announcement: settings.announcement,
+          supportEmail: settings.supportEmail,
+        },
+        currency: config.currency,
+        paymentsEnabled: nanswap.configured,
+        products: rows.map((row) => serializePublicProduct(row, config.currency)),
+      });
+    })
+  );
 
   app.post(
     '/api/orders',
@@ -416,64 +416,45 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
     })
   );
 
-  app.get('/api/downloads/:token', (req, res, next) => {
-    try {
+  app.get(
+    '/api/downloads/:token',
+    asyncHandler(async (req, res) => {
       const token = req.params.token;
       if (typeof token !== 'string' || !DOWNLOAD_TOKEN_RE.test(token)) {
         throw new HttpError(404, 'Download not found.');
       }
-      const row = db
-        .prepare(
-          `SELECT oi.file_name, oi.file_path, o.status AS order_status, o.order_number
-             FROM order_items oi
-             JOIN orders o ON o.id = oi.order_id
-            WHERE oi.download_token = ?`
-        )
-        .get(token);
+      const { rows } = await db.query(
+        `SELECT oi.file_name, oi.file_path, o.status AS order_status, o.order_number
+           FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+          WHERE oi.download_token = $1`,
+        [token]
+      );
+      const row = rows[0];
       if (!row) throw new HttpError(404, 'Download not found.');
       if (row.order_status !== 'completed') {
         throw new HttpError(403, 'This download unlocks once the payment for the order is confirmed.', {
           code: 'payment_required',
         });
       }
-      const base = path.resolve(config.filesDir);
-      const absolutePath = path.resolve(base, row.file_path);
-      if (absolutePath === base || !absolutePath.startsWith(base + path.sep)) {
-        throw new HttpError(404, 'The file for this download is unavailable.');
-      }
-      let stat;
-      try {
-        stat = fs.statSync(absolutePath);
-      } catch {
-        stat = null;
-      }
-      if (!stat || !stat.isFile()) {
+      const file = await getStoredFile(db, row.file_path);
+      if (!file) {
         logger.error?.(`[downloads] File missing for order ${row.order_number}: ${row.file_path}`);
         throw new HttpError(404, 'The file for this download is unavailable. Please contact support.');
       }
 
       res.setHeader('Cache-Control', 'private, no-store');
+      res.attachment(row.file_name);
       res.setHeader('Content-Type', mimeTypeForFilename(row.file_name));
+      res.setHeader('Content-Length', String(file.data.length));
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.download(absolutePath, row.file_name, { dotfiles: 'deny' }, (err) => {
-        if (!err) return;
-        if (res.headersSent) {
-          res.destroy();
-          return;
-        }
-        if (err.code === 'ENOENT') {
-          res.status(404).json({ error: 'The file for this download is unavailable. Please contact support.' });
-        } else {
-          next(err);
-        }
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
+      res.end(file.data);
+    })
+  );
 
-  app.post('/api/webhooks/nanswap', (req, res, next) => {
-    try {
+  app.post(
+    '/api/webhooks/nanswap',
+    asyncHandler(async (req, res) => {
       if (!config.nanswapWebhookSecret) {
         logger.warn?.('[webhook] Received a Nanswap webhook, but NANSWAP_PAY_WEBHOOK_SECRET is not set.');
         res.status(503).json({ error: 'Webhook handling is not configured.' });
@@ -491,7 +472,7 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
         return;
       }
       try {
-        const result = orders.processWebhook(payload);
+        const result = await orders.processWebhook(payload);
         res.status(200).json({ received: true, duplicate: !result.changed, status: result.order.status });
       } catch (err) {
         if (err instanceof HttpError) {
@@ -501,10 +482,8 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
         }
         throw err;
       }
-    } catch (err) {
-      next(err);
-    }
-  });
+    })
+  );
 
   // ---------------------------------------------------------------------------
   // Admin API
@@ -554,30 +533,34 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
 
   const admin = express.Router();
 
-  function adminCount() {
-    return Number(db.prepare('SELECT COUNT(*) AS count FROM admins').get().count);
+  async function adminCount(exec = db) {
+    const { rows } = await exec.query('SELECT COUNT(*) AS count FROM admins');
+    return Number(rows[0].count);
   }
 
   function signupConfigured() {
     return Boolean(config.adminEmail && config.adminSignupCode);
   }
 
-  admin.get('/session', (req, res) => {
-    const sessionAdmin = auth.getAdminFromRequest(req);
-    const configured = signupConfigured();
-    res.json({
-      admin: sessionAdmin ? { id: sessionAdmin.id, email: sessionAdmin.email } : null,
-      signupOpen: adminCount() === 0 && configured,
-      signupConfigured: configured,
-      passwordMinLength: PASSWORD_MIN_LENGTH,
-    });
-  });
+  admin.get(
+    '/session',
+    asyncHandler(async (req, res) => {
+      const sessionAdmin = await auth.getAdminFromRequest(req);
+      const configured = signupConfigured();
+      res.json({
+        admin: sessionAdmin ? { id: sessionAdmin.id, email: sessionAdmin.email } : null,
+        signupOpen: (await adminCount()) === 0 && configured,
+        signupConfigured: configured,
+        passwordMinLength: PASSWORD_MIN_LENGTH,
+      });
+    })
+  );
 
   admin.post(
     '/signup',
     authLimiter,
     asyncHandler(async (req, res) => {
-      if (adminCount() > 0) {
+      if ((await adminCount()) > 0) {
         throw new HttpError(403, 'Admin signup is closed because an administrator account already exists.', {
           code: 'signup_closed',
         });
@@ -607,36 +590,29 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
       }
 
       const passwordHash = await hashPassword(password);
+      const closedError = () =>
+        new HttpError(403, 'Admin signup is closed because an administrator account already exists.', {
+          code: 'signup_closed',
+        });
 
       let adminId;
-      db.exec('BEGIN IMMEDIATE');
       try {
-        // Re-check after the async hash so two simultaneous signups cannot both succeed.
-        if (adminCount() > 0) {
-          throw new HttpError(403, 'Admin signup is closed because an administrator account already exists.', {
-            code: 'signup_closed',
-          });
-        }
-        const result = db
-          .prepare('INSERT INTO admins (email, password_hash, created_at) VALUES (?, ?, ?)')
-          .run(email, passwordHash, nowIso());
-        adminId = Number(result.lastInsertRowid);
-        db.exec('COMMIT');
+        adminId = await withTransaction(db, async (client) => {
+          // Serialize concurrent signups, then re-check: only the first one may insert.
+          await client.query("SELECT pg_advisory_xact_lock(hashtext('halftone-admin-signup'))");
+          if ((await adminCount(client)) > 0) throw closedError();
+          const { rows } = await client.query(
+            'INSERT INTO admins (email, password_hash, created_at) VALUES ($1, $2, $3) RETURNING id',
+            [email, passwordHash, nowIso()]
+          );
+          return rows[0].id;
+        });
       } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          /* ignore */
-        }
-        if (isUniqueConstraintError(err)) {
-          throw new HttpError(403, 'Admin signup is closed because an administrator account already exists.', {
-            code: 'signup_closed',
-          });
-        }
+        if (isUniqueViolation(err)) throw closedError();
         throw err;
       }
 
-      const token = auth.createSession(adminId);
+      const token = await auth.createSession(adminId);
       auth.setSessionCookie(res, token);
       logger.info?.(`[admin] Created the first administrator account (${email}). Signup is now closed.`);
       res.status(201).json({ admin: { id: adminId, email } });
@@ -652,24 +628,28 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
       if (!email || !password || password.length > PASSWORD_MAX_LENGTH) {
         throw new HttpError(400, 'Enter your email and password.');
       }
-      const row = db.prepare('SELECT * FROM admins WHERE email = ?').get(email);
+      const { rows } = await db.query('SELECT * FROM admins WHERE email = $1', [email]);
+      const row = rows[0];
       if (!row) {
         await simulatePasswordCheck(password);
         throw new HttpError(401, 'Invalid email or password.');
       }
       const valid = await verifyPassword(password, row.password_hash);
       if (!valid) throw new HttpError(401, 'Invalid email or password.');
-      const token = auth.createSession(row.id);
+      const token = await auth.createSession(row.id);
       auth.setSessionCookie(res, token);
       res.json({ admin: { id: row.id, email: row.email } });
     })
   );
 
-  admin.post('/logout', (req, res) => {
-    auth.destroySession(req);
-    auth.clearSessionCookie(res);
-    res.json({ ok: true });
-  });
+  admin.post(
+    '/logout',
+    asyncHandler(async (req, res) => {
+      await auth.destroySession(req);
+      auth.clearSessionCookie(res);
+      res.json({ ok: true });
+    })
+  );
 
   // Everything below requires a valid admin session.
   admin.use(auth.requireAdmin);
@@ -685,23 +665,27 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
       if (newPassword === currentPassword) {
         throw new HttpError(400, 'Choose a password that is different from your current one.');
       }
-      const row = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.admin.id);
+      const { rows } = await db.query('SELECT * FROM admins WHERE id = $1', [req.admin.id]);
+      const row = rows[0];
       if (!row) throw new HttpError(401, 'Please sign in to continue.');
       const valid = await verifyPassword(currentPassword, row.password_hash);
       if (!valid) throw new HttpError(400, 'Your current password is incorrect.');
       const passwordHash = await hashPassword(newPassword);
-      db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(passwordHash, row.id);
+      await db.query('UPDATE admins SET password_hash = $1 WHERE id = $2', [passwordHash, row.id]);
       // Revoke every existing session (including any stolen cookie), then sign this browser back in.
-      auth.destroyAllSessions(row.id);
-      const token = auth.createSession(row.id);
+      await auth.destroyAllSessions(row.id);
+      const token = await auth.createSession(row.id);
       auth.setSessionCookie(res, token);
       res.json({ ok: true });
     })
   );
 
-  admin.get('/settings', (req, res) => {
-    res.json({ settings: getStoreSettings(db, config), currency: config.currency });
-  });
+  admin.get(
+    '/settings',
+    asyncHandler(async (req, res) => {
+      res.json({ settings: await getStoreSettings(db, config), currency: config.currency });
+    })
+  );
 
   admin.put(
     '/settings',
@@ -714,76 +698,67 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
       if (supportEmail && !isValidEmail(supportEmail)) {
         throw new HttpError(400, 'Support email must be a valid email address, or left blank.');
       }
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        setSetting(db, 'store_name', storeName);
-        setSetting(db, 'store_tagline', tagline);
-        setSetting(db, 'store_announcement', announcement);
-        setSetting(db, 'store_support_email', supportEmail);
-        db.exec('COMMIT');
-      } catch (err) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          /* ignore */
-        }
-        throw err;
-      }
-      res.json({ settings: getStoreSettings(db, config) });
+      await withTransaction(db, async (client) => {
+        await setSetting(client, 'store_name', storeName);
+        await setSetting(client, 'store_tagline', tagline);
+        await setSetting(client, 'store_announcement', announcement);
+        await setSetting(client, 'store_support_email', supportEmail);
+      });
+      res.json({ settings: await getStoreSettings(db, config) });
     })
   );
 
-  admin.get('/stats', (req, res) => {
-    const productRow = db
-      .prepare('SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END), 0) AS active FROM products')
-      .get();
-    const statusRows = db.prepare('SELECT status, COUNT(*) AS count FROM orders GROUP BY status').all();
-    const byStatus = Object.fromEntries(ORDER_STATUSES.map((status) => [status, 0]));
-    let totalOrders = 0;
-    for (const row of statusRows) {
-      byStatus[row.status] = Number(row.count);
-      totalOrders += Number(row.count);
-    }
-    const revenueRow = db
-      .prepare("SELECT COALESCE(SUM(subtotal_cents), 0) AS cents FROM orders WHERE status = 'completed'")
-      .get();
-    const customerRow = db
-      .prepare("SELECT COUNT(DISTINCT email) AS count FROM orders WHERE status = 'completed'")
-      .get();
-    const recentOrders = db
-      .prepare(
+  admin.get(
+    '/stats',
+    asyncHandler(async (req, res) => {
+      const { rows: productRows } = await db.query(
+        'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END), 0) AS active FROM products'
+      );
+      const { rows: statusRows } = await db.query('SELECT status, COUNT(*) AS count FROM orders GROUP BY status');
+      const byStatus = Object.fromEntries(ORDER_STATUSES.map((status) => [status, 0]));
+      let totalOrders = 0;
+      for (const row of statusRows) {
+        byStatus[row.status] = Number(row.count);
+        totalOrders += Number(row.count);
+      }
+      const { rows: revenueRows } = await db.query(
+        "SELECT COALESCE(SUM(subtotal_cents), 0) AS cents FROM orders WHERE status = 'completed'"
+      );
+      const { rows: customerRows } = await db.query(
+        "SELECT COUNT(DISTINCT email) AS count FROM orders WHERE status = 'completed'"
+      );
+      const { rows: recentRows } = await db.query(
         `SELECT o.*, (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
            FROM orders o
           ORDER BY o.created_at DESC, o.id DESC
           LIMIT 5`
-      )
-      .all()
-      .map(summarizeOrderRow);
+      );
 
-    res.json({
-      stats: {
-        products: { total: Number(productRow.total), active: Number(productRow.active) },
-        orders: { total: totalOrders, completed: byStatus.completed, byStatus },
-        revenueCents: Number(revenueRow.cents),
-        revenue: centsToAmount(revenueRow.cents),
-        customers: Number(customerRow.count),
-        currency: config.currency,
-        recentOrders,
-      },
-      setup: {
-        paymentsConfigured: nanswap.configured,
-        webhookSecretConfigured: Boolean(config.nanswapWebhookSecret),
-        webhookUrl: `${config.appUrl}/api/webhooks/nanswap`,
-        webhookReachable: config.callbackEligible,
-        appUrl: config.appUrl,
-        appUrlIsPublic: config.callbackEligible,
-        appUrlIsHttps: config.appUrl.startsWith('https://'),
-        isProduction: config.isProduction,
-        adminBootstrapConfigured: signupConfigured(),
-        currency: config.currency,
-      },
-    });
-  });
+      res.json({
+        stats: {
+          products: { total: Number(productRows[0].total), active: Number(productRows[0].active) },
+          orders: { total: totalOrders, completed: byStatus.completed, byStatus },
+          revenueCents: Number(revenueRows[0].cents),
+          revenue: centsToAmount(revenueRows[0].cents),
+          customers: Number(customerRows[0].count),
+          currency: config.currency,
+          recentOrders: recentRows.map(summarizeOrderRow),
+        },
+        setup: {
+          paymentsConfigured: nanswap.configured,
+          webhookSecretConfigured: Boolean(config.nanswapWebhookSecret),
+          webhookUrl: `${config.appUrl}/api/webhooks/nanswap`,
+          webhookReachable: config.callbackEligible,
+          appUrl: config.appUrl,
+          appUrlIsPublic: config.callbackEligible,
+          appUrlIsHttps: config.appUrl.startsWith('https://'),
+          isProduction: config.isProduction,
+          adminBootstrapConfigured: signupConfigured(),
+          currency: config.currency,
+        },
+      });
+    })
+  );
 
   function buildOrderFilters(query) {
     const where = [];
@@ -791,138 +766,179 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
     const status = typeof query.status === 'string' ? query.status.trim().toLowerCase() : '';
     if (status) {
       if (!ORDER_STATUSES.includes(status)) throw new HttpError(400, 'Unknown order status filter.');
-      where.push('o.status = ?');
       params.push(status);
+      where.push(`o.status = $${params.length}`);
     }
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     if (q.length > 100) throw new HttpError(400, 'Search query is too long.');
     if (q) {
-      const pattern = `%${escapeLike(q)}%`;
+      params.push(`%${escapeLike(q)}%`);
+      const n = params.length;
       where.push(
-        "(o.order_number LIKE ? ESCAPE '\\' OR o.email LIKE ? ESCAPE '\\' OR o.nanswap_invoice_id LIKE ? ESCAPE '\\')"
+        `(o.order_number ILIKE $${n} ESCAPE '\\' OR o.email ILIKE $${n} ESCAPE '\\' OR o.nanswap_invoice_id ILIKE $${n} ESCAPE '\\')`
       );
-      params.push(pattern, pattern, pattern);
     }
     return { whereSql: where.length > 0 ? `WHERE ${where.join(' AND ')}` : '', params, status, q };
   }
 
-  admin.get('/orders/export.csv', (req, res) => {
-    const { whereSql, params } = buildOrderFilters(req.query);
-    const rows = db
-      .prepare(
+  admin.get(
+    '/orders/export.csv',
+    asyncHandler(async (req, res) => {
+      const { whereSql, params } = buildOrderFilters(req.query);
+      const { rows } = await db.query(
         `SELECT o.*,
-                (SELECT GROUP_CONCAT(oi.title, '; ') FROM order_items oi WHERE oi.order_id = o.id) AS items_label,
+                (SELECT STRING_AGG(oi.title, '; ' ORDER BY oi.id) FROM order_items oi WHERE oi.order_id = o.id) AS items_label,
                 (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
            FROM orders o
            ${whereSql}
           ORDER BY o.created_at DESC, o.id DESC
-          LIMIT 10000`
-      )
-      .all(...params);
-    const header = [
-      'Order number',
-      'Created at',
-      'Status',
-      'Provider status',
-      'Email',
-      'Items',
-      'Item count',
-      'Currency',
-      'Subtotal',
-      'Paid at',
-      'Refunded at',
-      'Nanswap invoice id',
-      'Payout hash',
-      'Last error',
-    ];
-    const body = rows.map((row) => [
-      row.order_number,
-      row.created_at,
-      row.status,
-      row.payment_status,
-      row.email,
-      row.items_label || '',
-      Number(row.item_count || 0),
-      row.currency,
-      centsToAmount(row.subtotal_cents),
-      row.paid_at || '',
-      row.refunded_at || '',
-      row.nanswap_invoice_id || '',
-      row.payout_hash || '',
-      row.last_error || '',
-    ]);
-    const csv = toCsv([header, ...body]);
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="halftone-orders-${nowIso().slice(0, 10)}.csv"`);
-    res.send(csv);
-  });
+          LIMIT 10000`,
+        params
+      );
+      const header = [
+        'Order number',
+        'Created at',
+        'Status',
+        'Provider status',
+        'Email',
+        'Items',
+        'Item count',
+        'Currency',
+        'Subtotal',
+        'Paid at',
+        'Refunded at',
+        'Nanswap invoice id',
+        'Payout hash',
+        'Last error',
+      ];
+      const body = rows.map((row) => [
+        row.order_number,
+        row.created_at,
+        row.status,
+        row.payment_status,
+        row.email,
+        row.items_label || '',
+        Number(row.item_count || 0),
+        row.currency,
+        centsToAmount(row.subtotal_cents),
+        row.paid_at || '',
+        row.refunded_at || '',
+        row.nanswap_invoice_id || '',
+        row.payout_hash || '',
+        row.last_error || '',
+      ]);
+      const csv = toCsv([header, ...body]);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="halftone-orders-${nowIso().slice(0, 10)}.csv"`);
+      res.send(csv);
+    })
+  );
 
-  admin.get('/orders', (req, res) => {
-    const { whereSql, params, status, q } = buildOrderFilters(req.query);
-    const limit = Math.min(parsePositiveInt(req.query.limit, 25), 100);
-    const offset = parseOffset(req.query.offset);
-    const total = Number(db.prepare(`SELECT COUNT(*) AS count FROM orders o ${whereSql}`).get(...params).count);
-    const rows = db
-      .prepare(
+  admin.get(
+    '/orders',
+    asyncHandler(async (req, res) => {
+      const { whereSql, params, status, q } = buildOrderFilters(req.query);
+      const limit = Math.min(parsePositiveInt(req.query.limit, 25), 100);
+      const offset = parseOffset(req.query.offset);
+      const { rows: countRows } = await db.query(`SELECT COUNT(*) AS count FROM orders o ${whereSql}`, params);
+      const total = Number(countRows[0].count);
+      const { rows } = await db.query(
         `SELECT o.*, (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
            FROM orders o
            ${whereSql}
           ORDER BY o.created_at DESC, o.id DESC
-          LIMIT ? OFFSET ?`
-      )
-      .all(...params, limit, offset);
-    res.json({
-      orders: rows.map(summarizeOrderRow),
-      total,
-      limit,
-      offset,
-      filters: { status, q },
-      statuses: ORDER_STATUSES,
-    });
-  });
+          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
+      );
+      res.json({
+        orders: rows.map(summarizeOrderRow),
+        total,
+        limit,
+        offset,
+        filters: { status, q },
+        statuses: ORDER_STATUSES,
+      });
+    })
+  );
 
   admin.post(
     '/orders/:id/sync',
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req.params.id);
       if (id === null) throw new HttpError(400, 'Invalid order id.');
-      const existing = db.prepare('SELECT id FROM orders WHERE id = ?').get(id);
-      if (!existing) throw new HttpError(404, 'Order not found.');
+      const { rows } = await db.query('SELECT id FROM orders WHERE id = $1', [id]);
+      if (rows.length === 0) throw new HttpError(404, 'Order not found.');
       await orders.syncOrder(id);
-      res.json({ order: orders.getAdminOrder(id) });
+      res.json({ order: await orders.getAdminOrder(id) });
     })
   );
 
-  admin.get('/orders/:id', (req, res) => {
-    const id = parseIdParam(req.params.id);
-    if (id === null) throw new HttpError(400, 'Invalid order id.');
-    const order = orders.getAdminOrder(id);
-    if (!order) throw new HttpError(404, 'Order not found.');
-    res.json({ order });
-  });
+  admin.get(
+    '/orders/:id',
+    asyncHandler(async (req, res) => {
+      const id = parseIdParam(req.params.id);
+      if (id === null) throw new HttpError(400, 'Invalid order id.');
+      const order = await orders.getAdminOrder(id);
+      if (!order) throw new HttpError(404, 'Order not found.');
+      res.json({ order });
+    })
+  );
 
-  admin.get('/products', (req, res) => {
-    const rows = db.prepare('SELECT * FROM products ORDER BY sort_order ASC, id ASC').all();
-    res.json({ products: rows.map(serializeAdminProduct), covers: COVERS });
-  });
+  admin.get(
+    '/products',
+    asyncHandler(async (req, res) => {
+      const { rows } = await db.query('SELECT * FROM products ORDER BY sort_order ASC, id ASC');
+      res.json({ products: rows.map(serializeAdminProduct), covers: COVERS });
+    })
+  );
 
-  function isStoredFileReferenced(storedName) {
-    if (db.prepare('SELECT 1 AS found FROM products WHERE file_path = ? LIMIT 1').get(storedName)) return true;
-    if (db.prepare('SELECT 1 AS found FROM order_items WHERE file_path = ? LIMIT 1').get(storedName)) return true;
-    return false;
+  async function findProduct(id) {
+    const { rows } = await db.query('SELECT * FROM products WHERE id = $1', [id]);
+    return rows[0] || null;
   }
 
-  function removeFileIfUnreferenced(storedName) {
+  /** Deletes a stored file only when no product or past order still points at it. */
+  async function deleteStoredFileIfUnreferenced(exec, storedName) {
     if (!storedName) return;
-    if (isStoredFileReferenced(storedName)) return;
-    const base = path.resolve(config.filesDir);
-    const absolute = path.resolve(base, storedName);
-    if (absolute === base || !absolute.startsWith(base + path.sep)) return;
-    try {
-      fs.unlinkSync(absolute);
-    } catch (err) {
-      if (err.code !== 'ENOENT') logger.warn?.(`[admin] Could not remove unreferenced file ${storedName}: ${err.message}`);
+    const { rows } = await exec.query(
+      `SELECT (EXISTS (SELECT 1 FROM products WHERE file_path = $1)
+            OR EXISTS (SELECT 1 FROM order_items WHERE file_path = $1)) AS used`,
+      [storedName]
+    );
+    if (rows[0].used) return;
+    await deleteStoredFile(exec, storedName);
+  }
+
+  async function makeSlugForCreate(slugRaw, title) {
+    const explicit = slugify(slugRaw);
+    if (slugRaw && !explicit) {
+      throw new HttpError(400, 'URL slug must contain at least one letter or number.');
     }
+    if (explicit) {
+      if (await slugExists(db, explicit)) {
+        throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
+      }
+      return explicit;
+    }
+    const base = slugify(title) || 'product';
+    let candidate = base;
+    let suffix = 2;
+    while (await slugExists(db, candidate)) {
+      candidate = `${base.slice(0, 64)}-${suffix}`;
+      suffix += 1;
+      if (suffix > 500) throw new HttpError(500, 'Could not generate a unique URL slug. Enter one manually.');
+    }
+    return candidate;
+  }
+
+  async function makeSlugForUpdate(slugRaw, existing) {
+    if (!slugRaw) return existing.slug;
+    const next = slugify(slugRaw);
+    if (!next) throw new HttpError(400, 'URL slug must contain at least one letter or number.');
+    if (next !== existing.slug && (await slugExists(db, next, existing.id))) {
+      throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
+    }
+    return next;
   }
 
   const upload = multer({
@@ -949,44 +965,11 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
     },
   });
 
-  function makeSlugForCreate(slugRaw, title) {
-    const explicit = slugify(slugRaw);
-    if (slugRaw && !explicit) {
-      throw new HttpError(400, 'URL slug must contain at least one letter or number.');
-    }
-    if (explicit) {
-      if (slugExists(db, explicit)) {
-        throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
-      }
-      return explicit;
-    }
-    const base = slugify(title) || 'product';
-    let candidate = base;
-    let suffix = 2;
-    while (slugExists(db, candidate)) {
-      candidate = `${base.slice(0, 64)}-${suffix}`;
-      suffix += 1;
-      if (suffix > 500) throw new HttpError(500, 'Could not generate a unique URL slug. Enter one manually.');
-    }
-    return candidate;
-  }
-
-  function makeSlugForUpdate(slugRaw, title, existing) {
-    if (!slugRaw) return existing.slug;
-    const next = slugify(slugRaw);
-    if (!next) throw new HttpError(400, 'URL slug must contain at least one letter or number.');
-    if (next !== existing.slug && slugExists(db, next, existing.id)) {
-      throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
-    }
-    return next;
-  }
-
   admin.post(
     '/products',
     upload.single('file'),
     asyncHandler(async (req, res) => {
       const tmpPath = req.file?.path || null;
-      let destPath = null;
       try {
         const input = validateProductInput(req.body);
         if (!req.file) throw new HttpError(400, 'Choose a digital file to sell with this product.');
@@ -994,53 +977,55 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
         if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
           throw new HttpError(400, `Unsupported file type. Allowed extensions: ${ALLOWED_UPLOAD_LABEL}.`);
         }
-        const slug = makeSlugForCreate(input.slugRaw, input.title);
+        const slug = await makeSlugForCreate(input.slugRaw, input.title);
         const fileName = resolveDownloadName({
           requestedRaw: input.fileNameRaw,
           fallbackName: req.file.originalname || `download${ext}`,
           ext,
         });
         const storedName = `upload-${randomHex(16)}${ext}`;
-        destPath = path.join(config.filesDir, storedName);
-        fs.renameSync(req.file.path, destPath);
-        const size = fs.statSync(destPath).size;
-        const now = nowIso();
-        const sortOrder = input.sortOrder ?? nextProductSortOrder(db);
+        const data = await fs.promises.readFile(tmpPath);
+        const sortOrder = input.sortOrder ?? (await nextProductSortOrder(db));
         const active = input.active ?? true;
-        const result = db
-          .prepare(
+        const now = nowIso();
+
+        const row = await withTransaction(db, async (client) => {
+          await putStoredFile(client, storedName, data);
+          const { rows } = await client.query(
             `INSERT INTO products
               (slug, title, tagline, description, price_cents, category, format, cover, details,
                file_name, file_path, file_size, active, sort_order, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            slug,
-            input.title,
-            input.tagline,
-            input.description,
-            input.priceCents,
-            input.category,
-            input.format,
-            input.cover,
-            JSON.stringify(input.details),
-            fileName,
-            storedName,
-            size,
-            active ? 1 : 0,
-            sortOrder,
-            now,
-            now
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             RETURNING *`,
+            [
+              slug,
+              input.title,
+              input.tagline,
+              input.description,
+              input.priceCents,
+              input.category,
+              input.format,
+              input.cover,
+              JSON.stringify(input.details),
+              fileName,
+              storedName,
+              data.length,
+              active ? 1 : 0,
+              sortOrder,
+              now,
+              now,
+            ]
           );
-        const row = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(result.lastInsertRowid));
+          return rows[0];
+        }).catch((err) => {
+          if (isSlugConflict(err)) {
+            throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
+          }
+          throw err;
+        });
         res.status(201).json({ product: serializeAdminProduct(row) });
-      } catch (err) {
-        safeUnlink(tmpPath);
-        safeUnlink(destPath);
-        if (isUniqueConstraintError(err)) {
-          throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
-        }
-        throw err;
+      } finally {
+        await removeTmpFile(tmpPath);
       }
     })
   );
@@ -1050,28 +1035,27 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
     upload.single('file'),
     asyncHandler(async (req, res) => {
       const tmpPath = req.file?.path || null;
-      let destPath = null;
       try {
         const id = parseIdParam(req.params.id);
         if (id === null) throw new HttpError(400, 'Invalid product id.');
-        const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+        const existing = await findProduct(id);
         if (!existing) throw new HttpError(404, 'Product not found.');
 
         const input = validateProductInput(req.body);
-        const slug = makeSlugForUpdate(input.slugRaw, input.title, existing);
+        const slug = await makeSlugForUpdate(input.slugRaw, existing);
 
         let nextStoredName = existing.file_path;
         let nextFileSize = existing.file_size;
         let nextExt = path.extname(existing.file_path).toLowerCase();
+        let newData = null;
         if (req.file) {
           nextExt = path.extname(req.file.filename).toLowerCase();
           if (!ALLOWED_UPLOAD_EXTENSIONS.has(nextExt)) {
             throw new HttpError(400, `Unsupported file type. Allowed extensions: ${ALLOWED_UPLOAD_LABEL}.`);
           }
           nextStoredName = `upload-${randomHex(16)}${nextExt}`;
-          destPath = path.join(config.filesDir, nextStoredName);
-          fs.renameSync(req.file.path, destPath);
-          nextFileSize = fs.statSync(destPath).size;
+          newData = await fs.promises.readFile(tmpPath);
+          nextFileSize = newData.length;
         }
 
         const fileName = resolveDownloadName({
@@ -1083,78 +1067,92 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
         const active = input.active ?? Boolean(existing.active);
         const sortOrder = input.sortOrder ?? existing.sort_order;
         const now = nowIso();
-        try {
-          db.prepare(
+
+        const row = await withTransaction(db, async (client) => {
+          if (newData) await putStoredFile(client, nextStoredName, newData);
+          const { rows } = await client.query(
             `UPDATE products
-                SET slug = ?, title = ?, tagline = ?, description = ?, price_cents = ?, category = ?,
-                    format = ?, cover = ?, details = ?, file_name = ?, file_path = ?, file_size = ?,
-                    active = ?, sort_order = ?, updated_at = ?
-              WHERE id = ?`
-          ).run(
-            slug,
-            input.title,
-            input.tagline,
-            input.description,
-            input.priceCents,
-            input.category,
-            input.format,
-            input.cover,
-            JSON.stringify(input.details),
-            fileName,
-            nextStoredName,
-            nextFileSize,
-            active ? 1 : 0,
-            sortOrder,
-            now,
-            id
+                SET slug = $1, title = $2, tagline = $3, description = $4, price_cents = $5, category = $6,
+                    format = $7, cover = $8, details = $9, file_name = $10, file_path = $11, file_size = $12,
+                    active = $13, sort_order = $14, updated_at = $15
+              WHERE id = $16
+              RETURNING *`,
+            [
+              slug,
+              input.title,
+              input.tagline,
+              input.description,
+              input.priceCents,
+              input.category,
+              input.format,
+              input.cover,
+              JSON.stringify(input.details),
+              fileName,
+              nextStoredName,
+              nextFileSize,
+              active ? 1 : 0,
+              sortOrder,
+              now,
+              id,
+            ]
           );
-        } catch (err) {
-          if (isUniqueConstraintError(err)) {
+          if (existing.file_path !== nextStoredName) {
+            await deleteStoredFileIfUnreferenced(client, existing.file_path);
+          }
+          return rows[0];
+        }).catch((err) => {
+          if (isSlugConflict(err)) {
             throw new HttpError(409, 'That URL slug is already in use. Choose another one.', { code: 'slug_taken' });
           }
           throw err;
-        }
-
-        const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
-        if (existing.file_path !== nextStoredName) removeFileIfUnreferenced(existing.file_path);
+        });
         res.json({ product: serializeAdminProduct(row) });
-      } catch (err) {
-        safeUnlink(tmpPath);
-        safeUnlink(destPath);
-        throw err;
+      } finally {
+        await removeTmpFile(tmpPath);
       }
     })
   );
 
-  admin.patch('/products/:id/active', (req, res) => {
-    const id = parseIdParam(req.params.id);
-    if (id === null) throw new HttpError(400, 'Invalid product id.');
-    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
-    if (!existing) throw new HttpError(404, 'Product not found.');
-    const active = parseBool(req.body?.active);
-    if (active === null) throw new HttpError(400, 'Active must be true or false.');
-    db.prepare('UPDATE products SET active = ?, updated_at = ? WHERE id = ?').run(active ? 1 : 0, nowIso(), id);
-    const row = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
-    res.json({ product: serializeAdminProduct(row) });
-  });
+  admin.patch(
+    '/products/:id/active',
+    asyncHandler(async (req, res) => {
+      const id = parseIdParam(req.params.id);
+      if (id === null) throw new HttpError(400, 'Invalid product id.');
+      const existing = await findProduct(id);
+      if (!existing) throw new HttpError(404, 'Product not found.');
+      const active = parseBool(req.body?.active);
+      if (active === null) throw new HttpError(400, 'Active must be true or false.');
+      const { rows } = await db.query('UPDATE products SET active = $1, updated_at = $2 WHERE id = $3 RETURNING *', [
+        active ? 1 : 0,
+        nowIso(),
+        id,
+      ]);
+      res.json({ product: serializeAdminProduct(rows[0]) });
+    })
+  );
 
-  admin.delete('/products/:id', (req, res) => {
-    const id = parseIdParam(req.params.id);
-    if (id === null) throw new HttpError(400, 'Invalid product id.');
-    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
-    if (!existing) throw new HttpError(404, 'Product not found.');
-    const used = Number(db.prepare('SELECT COUNT(*) AS count FROM order_items WHERE product_id = ?').get(id).count);
-    if (used > 0) {
-      throw new HttpError(
-        409,
-        'This product appears in existing orders, so it cannot be deleted. Deactivate it instead to remove it from the storefront.',
-        { code: 'product_in_orders' }
-      );
-    }
-    db.prepare('DELETE FROM products WHERE id = ?').run(id);
-    removeFileIfUnreferenced(existing.file_path);
-    res.json({ ok: true });
-  });
+  admin.delete(
+    '/products/:id',
+    asyncHandler(async (req, res) => {
+      const id = parseIdParam(req.params.id);
+      if (id === null) throw new HttpError(400, 'Invalid product id.');
+      const existing = await findProduct(id);
+      if (!existing) throw new HttpError(404, 'Product not found.');
+      await withTransaction(db, async (client) => {
+        const { rows } = await client.query('SELECT COUNT(*) AS count FROM order_items WHERE product_id = $1', [id]);
+        if (Number(rows[0].count) > 0) {
+          throw new HttpError(
+            409,
+            'This product appears in existing orders, so it cannot be deleted. Deactivate it instead to remove it from the storefront.',
+            { code: 'product_in_orders' }
+          );
+        }
+        await client.query('DELETE FROM products WHERE id = $1', [id]);
+        await deleteStoredFileIfUnreferenced(client, existing.file_path);
+      });
+      res.json({ ok: true });
+    })
+  );
 
   app.use('/api/admin', adminApiLimiter, sameOriginGuard, admin);
 
@@ -1236,6 +1234,5 @@ export function createApp({ config: providedConfig, env = process.env, fetchImpl
     }
   });
 
-  // Expose the prepared statements/collections used by tests and graceful shutdown.
   return { app, db, close, config, orders };
 }

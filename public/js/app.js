@@ -399,10 +399,14 @@
       return;
     }
     const path = location.pathname.replace(/\/+$/, '') || '/';
-    const orderMatch = path.match(/^\/orders\/([A-Za-z0-9_-]{16,128})$/);
+    // Accept the singular /order/<token> too: older payment return links used it.
+    const orderMatch = path.match(/^\/orders?\/([A-Za-z0-9_-]{16,128})$/);
     if (path === '/') {
       await renderCatalog();
     } else if (orderMatch) {
+      if (path.startsWith('/order/')) {
+        history.replaceState({}, '', `/orders/${orderMatch[1]}${location.search}`);
+      }
       await renderOrder(orderMatch[1]);
     } else {
       renderNotFound();

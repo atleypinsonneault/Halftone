@@ -1,12 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
+import pg from 'pg';
 import { createApp } from '../src/app.js';
 import { mapPaymentStatus, signWebhookPayload, verifyWebhookSignature } from '../src/nanswap.js';
 
+const APP_URL = 'http://127.0.0.1:3999';
 const WEBHOOK_SECRET = 'whsec_test_secret';
 const API_KEY = 'nsp_test_key';
 const ADMIN_EMAIL = 'owner@example.com';
@@ -18,7 +19,8 @@ let server;
 let close;
 let base;
 let mock;
-let dataDir;
+let db;
+let schema;
 let invoices = [];
 let lastInvoiceHeaders = null;
 
@@ -89,22 +91,35 @@ function webhook(payload, { secret = WEBHOOK_SECRET, signature } = {}) {
 }
 
 before(async () => {
+  const baseUrl = process.env.DATABASE_URL;
+  if (!baseUrl || !/^postgres(ql)?:\/\//i.test(baseUrl)) {
+    throw new Error('Set DATABASE_URL to a PostgreSQL connection string to run the tests.');
+  }
+  // Each run gets its own schema so tests never touch real data.
+  schema = `halftone_test_${randomBytes(6).toString('hex')}`;
+  const admin = new pg.Client({ connectionString: baseUrl });
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.end();
+  const scopedUrl = new URL(baseUrl);
+  scopedUrl.searchParams.set('options', `-c search_path=${schema}`);
+
   mock = await startMockNanswap();
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'halftone-test-'));
   const env = {
     NODE_ENV: 'test',
     PORT: '3999',
-    DATA_DIR: dataDir,
-    APP_URL: 'http://127.0.0.1',
+    DATABASE_URL: scopedUrl.toString(),
+    APP_URL,
     ADMIN_EMAIL,
     ADMIN_SIGNUP_CODE: SIGNUP_CODE,
     NANSWAP_PAY_API_KEY: API_KEY,
     NANSWAP_PAY_WEBHOOK_SECRET: WEBHOOK_SECRET,
     NANSWAP_PAY_API_BASE: `http://127.0.0.1:${mock.address().port}/pay`,
   };
-  const created = createApp({ env, logger: { info() {}, warn() {}, error() {} } });
+  const created = await createApp({ env, logger: { info() {}, warn() {}, error() {} } });
   app = created.app;
   close = created.close;
+  db = created.db;
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', resolve);
   });
@@ -113,13 +128,12 @@ before(async () => {
 
 after(async () => {
   await new Promise((resolve) => server.close(resolve));
-  close();
+  await close();
   await new Promise((resolve) => mock.close(resolve));
-  try {
-    fs.rmSync(dataDir, { recursive: true, force: true });
-  } catch {
-    /* Windows may hold the sqlite file briefly; the temp dir is disposable. */
-  }
+  const admin = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await admin.connect();
+  await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+  await admin.end();
 });
 
 test('mapPaymentStatus only unlocks on an explicit completed status', () => {
@@ -172,6 +186,9 @@ test('creating an order calls Nanswap with the order number and XNO payin', asyn
   assert.equal(sent.priceAmount, product.priceUsd);
   assert.equal(sent.priceCurrency, 'USD');
   assert.equal(lastInvoiceHeaders['x-nanswap-pay-key'], API_KEY);
+  // Return links must point at the real order page route, or Nanswap's "Return" button breaks.
+  assert.equal(sent.successUrl, `${APP_URL}/orders/${order.token}?status=success`);
+  assert.equal(sent.cancelUrl, `${APP_URL}/orders/${order.token}?status=cancelled`);
 });
 
 test('download is locked until the order is paid (403 payment_required)', async () => {
@@ -190,18 +207,11 @@ test('download is locked until the order is paid (403 payment_required)', async 
 
 async function getDownloadToken(orderToken) {
   // The public order payload hides download tokens until payment, so read the item row directly.
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(path.join(dataDir, 'halftone.sqlite'), { readOnly: true });
-  try {
-    const row = db
-      .prepare(
-        `SELECT oi.download_token FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.public_token = ?`
-      )
-      .get(orderToken);
-    return row.download_token;
-  } finally {
-    db.close();
-  }
+  const { rows } = await db.query(
+    'SELECT oi.download_token FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.public_token = $1',
+    [orderToken]
+  );
+  return rows[0].download_token;
 }
 
 test('webhooks with a bad signature are rejected and change nothing', async () => {
