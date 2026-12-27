@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="The Quiet Web cover">
+  <rect width="800" height="1000" fill="#F3EEE2"/>
+  <circle cx="576" cy="286" r="196" fill="#FF5A2C"/>
+  <circle cx="576" cy="286" r="196" fill="none" stroke="#161511" stroke-width="4"/>
+  <g stroke="#161511" stroke-width="1.5" opacity=".55">
+    <path d="M0 742 H800 M0 778 H800 M0 814 H800 M0 850 H800 M0 886 H800"/>
+  </g>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="17" fill="#161511" letter-spacing="1.6">
+    <text x="56" y="70">FIELD REPORT</text>
+    <text x="744" y="70" text-anchor="end">2026</text>
+  </g>
+  <line x1="56" y1="94" x2="744" y2="94" stroke="#161511" stroke-width="2.5"/>
+  <g font-family="Georgia, 'Times New Roman', serif" fill="#161511">
+    <text x="46" y="360" font-size="204" font-style="italic" letter-spacing="-6">The</text>
+    <text x="46" y="556" font-size="204" letter-spacing="-8">Quiet</text>
+    <text x="46" y="752" font-size="204" letter-spacing="-8">Web</text>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="18" fill="#161511" letter-spacing="2.4">
+    <text x="56" y="702">ON ATTENTION, SLOWNESS</text>
+    <text x="56" y="730">AND THE SMALL WEB.</text>
+  </g>
+  <g stroke="#161511" stroke-width="5" fill="none" stroke-linecap="round">
+    <path d="M470 690 q22 -20 44 0 t44 0 t44 0 t44 0 t44 0"/>
+  </g>
+  <!-- small barcode -->
+  <g fill="#161511">
+    <rect x="56" y="918" width="3" height="38"/><rect x="63" y="918" width="7" height="38"/><rect x="74" y="918" width="2" height="38"/>
+    <rect x="80" y="918" width="5" height="38"/><rect x="90" y="918" width="3" height="38"/><rect x="97" y="918" width="9" height="38"/>
+    <rect x="110" y="918" width="2" height="38"/><rect x="116" y="918" width="6" height="38"/><rect x="126" y="918" width="3" height="38"/>
+    <rect x="133" y="918" width="8" height="38"/><rect x="145" y="918" width="2" height="38"/><rect x="151" y="918" width="5" height="38"/>
+  </g>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="16" fill="#161511" letter-spacing="1.2">
+    <text x="744" y="932" text-anchor="end">FOUR ESSAYS · 10 PAGES</text>
+    <text x="744" y="958" text-anchor="end">HALFTONE EDITIONS / 02</text>
+  </g>
+  <rect x="22" y="22" width="756" height="956" fill="none" stroke="#161511" stroke-width="2"/>
+</svg>

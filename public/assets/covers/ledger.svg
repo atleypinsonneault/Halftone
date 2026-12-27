@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="Ledger freelance finance kit cover">
+  <rect width="800" height="1000" fill="#FF6A3D"/>
+  <g stroke="#161511" stroke-width="2" opacity=".25">
+    <path d="M0 130 H800 M0 160 H800 M0 190 H800 M0 220 H800 M0 250 H800"/>
+  </g>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="18" fill="#161511" letter-spacing="1.5">
+    <text x="56" y="68">HALFTONE EDITIONS</text>
+    <text x="744" y="68" text-anchor="end">NO. 04 — 2026</text>
+  </g>
+  <line x1="56" y1="92" x2="744" y2="92" stroke="#161511" stroke-width="2.5"/>
+  <g transform="rotate(-4 400 430)">
+    <rect x="124" y="178" width="548" height="520" fill="#161511" opacity=".2"/>
+    <rect x="112" y="154" width="548" height="520" fill="#F8F2E4" stroke="#161511" stroke-width="6"/>
+    <rect x="112" y="154" width="548" height="74" fill="#161511"/>
+    <text x="140" y="202" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="25" fill="#F8F2E4" letter-spacing="2">MONTHLY LEDGER</text>
+    <text x="632" y="202" text-anchor="end" font-family="'Courier New', Courier, monospace" font-size="18" fill="#C8FF3D">APR ’26</text>
+    <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="16" fill="#161511">
+      <text x="140" y="270">DATE</text><text x="260" y="270">DESCRIPTION</text><text x="632" y="270" text-anchor="end">AMOUNT</text>
+    </g>
+    <g stroke="#161511" stroke-width="2">
+      <line x1="138" y1="284" x2="634" y2="284"/>
+      <line x1="138" y1="326" x2="634" y2="326"/><line x1="138" y1="368" x2="634" y2="368"/>
+      <line x1="138" y1="410" x2="634" y2="410"/><line x1="138" y1="452" x2="634" y2="452"/>
+    </g>
+    <g font-family="'Courier New', Courier, monospace" font-size="16" fill="#161511">
+      <text x="140" y="312">04/03</text><text x="260" y="312">Studio retainer</text><text x="632" y="312" text-anchor="end">4,200.00</text>
+      <text x="140" y="354">04/11</text><text x="260" y="354">Brand sprint</text><text x="632" y="354" text-anchor="end">2,850.00</text>
+      <text x="140" y="396">04/18</text><text x="260" y="396">Type licences</text><text x="632" y="396" text-anchor="end">-240.00</text>
+      <text x="140" y="438">04/26</text><text x="260" y="438">Workshop seats</text><text x="632" y="438" text-anchor="end">980.00</text>
+    </g>
+    <g>
+      <rect x="140" y="566" width="34" height="20" fill="#FF6A3D"/>
+      <rect x="186" y="544" width="34" height="42" fill="#2440FF"/>
+      <rect x="232" y="524" width="34" height="62" fill="#161511"/>
+      <rect x="278" y="536" width="34" height="50" fill="#FF6A3D"/>
+      <rect x="324" y="496" width="34" height="90" fill="#2440FF"/>
+      <rect x="370" y="474" width="34" height="112" fill="#C8FF3D" stroke="#161511" stroke-width="3"/>
+    </g>
+    <g font-family="'Courier New', Courier, monospace" font-weight="700" fill="#161511">
+      <text x="436" y="540" font-size="15">NET</text>
+      <text x="436" y="584" font-size="38" letter-spacing="-1">$7,790</text>
+    </g>
+  </g>
+  <g transform="rotate(9 640 640)">
+    <circle cx="640" cy="640" r="84" fill="#C8FF3D" stroke="#161511" stroke-width="6"/>
+    <text x="640" y="632" text-anchor="middle" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="21" fill="#161511">PROFIT</text>
+    <text x="640" y="664" text-anchor="middle" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="26" fill="#161511">FIRST</text>
+  </g>
+  <text x="42" y="886" font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900" font-size="142" letter-spacing="-7" fill="#161511">LEDGER</text>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="16" fill="#161511" letter-spacing="1.2">
+    <text x="56" y="926">THE FREELANCE FINANCE KIT</text>
+    <text x="744" y="962" text-anchor="end">04 / 06</text>
+  </g>
+</svg>

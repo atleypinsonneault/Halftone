@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="Field Notes Interface Teardowns cover">
+  <defs>
+    <pattern id="ruled" width="800" height="44" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="43" x2="800" y2="43" stroke="#161511" stroke-width="1.3" opacity=".16"/>
+    </pattern>
+    <pattern id="halftone" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="7" r="3.2" fill="#161511"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="1000" fill="#C6DCFF"/>
+  <rect width="800" height="1000" fill="url(#ruled)"/>
+  <line x1="102" y1="0" x2="102" y2="1000" stroke="#FF4B2B" stroke-width="3" opacity=".8"/>
+  <circle cx="612" cy="252" r="158" fill="#FF4B2B"/>
+  <circle cx="566" cy="562" r="86" fill="url(#halftone)" opacity=".85"/>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="18" fill="#161511" letter-spacing="1.5">
+    <text x="132" y="68">ISSUE 05 — 2026</text>
+    <text x="744" y="68" text-anchor="end">HALFTONE</text>
+  </g>
+  <g font-family="Georgia, 'Times New Roman', serif" fill="#161511">
+    <text x="122" y="406" font-size="220" font-style="italic" letter-spacing="-8">Field</text>
+    <text x="122" y="616" font-size="220" letter-spacing="-8">Notes</text>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="29" fill="#161511" letter-spacing="1.5">
+    <text x="130" y="712">INTERFACE TEARDOWNS</text>
+  </g>
+  <g font-family="'Courier New', Courier, monospace" font-size="18" fill="#161511">
+    <text x="132" y="752">Ten product dissections, from</text>
+    <text x="132" y="778">empty states to checkout flows.</text>
+  </g>
+  <g transform="rotate(-2 400 868)">
+    <rect x="122" y="826" width="560" height="68" fill="#161511"/>
+    <text x="144" y="869" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="22" fill="#F3EEE2" letter-spacing="2">10 BREAKDOWNS · 12 PAGES · PDF</text>
+  </g>
+  <text x="744" y="960" text-anchor="end" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="16" fill="#161511">05 / 06</text>
+</svg>

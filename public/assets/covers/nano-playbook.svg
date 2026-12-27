@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="The Nano Payments Playbook cover">
+  <defs>
+    <radialGradient id="coin" cx="35%" cy="28%" r="80%">
+      <stop offset="0%" stop-color="#F2FFD0"/>
+      <stop offset="45%" stop-color="#C8FF3D"/>
+      <stop offset="100%" stop-color="#7BBF12"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="1000" fill="#0C2118"/>
+  <g fill="none" stroke="#C8FF3D">
+    <circle cx="400" cy="372" r="308" stroke-width="2" opacity=".35" stroke-dasharray="3 12"/>
+    <circle cx="400" cy="372" r="264" stroke-width="2" opacity=".55"/>
+    <circle cx="400" cy="372" r="222" stroke-width="5" opacity=".85"/>
+    <circle cx="400" cy="372" r="182" stroke-width="2" opacity=".4" stroke-dasharray="1 9" stroke-linecap="round"/>
+  </g>
+  <circle cx="400" cy="372" r="126" fill="url(#coin)" stroke="#0C2118" stroke-width="5"/>
+  <circle cx="400" cy="372" r="106" fill="none" stroke="#0C2118" stroke-width="3" opacity=".55"/>
+  <text x="400" y="400" text-anchor="middle" font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900" font-size="86" letter-spacing="-4" fill="#0C2118">XNO</text>
+  <g fill="#C8FF3D">
+    <circle cx="658" cy="196" r="10"/><circle cx="132" cy="544" r="7"/><circle cx="690" cy="520" r="6"/>
+  </g>
+  <path d="M144 214 L208 214 L208 180" fill="none" stroke="#F3EEE2" stroke-width="3" opacity=".6"/>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="18" fill="#C8FF3D" letter-spacing="1.5">
+    <text x="56" y="68">HALFTONE EDITIONS</text>
+    <text x="744" y="68" text-anchor="end" fill="#F3EEE2">NO. 06 — 2026</text>
+  </g>
+  <line x1="56" y1="92" x2="744" y2="92" stroke="#F3EEE2" stroke-width="2" opacity=".35"/>
+  <text x="40" y="862" font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900" font-size="192" letter-spacing="-9" fill="#C8FF3D">NANO</text>
+  <text x="54" y="908" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="23" letter-spacing="3" fill="#F3EEE2">THE PAYMENTS PLAYBOOK</text>
+  <line x1="56" y1="936" x2="744" y2="936" stroke="#F3EEE2" stroke-width="2" opacity=".35"/>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="16" letter-spacing="1.2" fill="#F3EEE2">
+    <text x="56" y="964">FEELESS MONEY · INSTANT SETTLEMENT</text>
+    <text x="744" y="964" text-anchor="end">06 / 06</text>
+  </g>
+</svg>

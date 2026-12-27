@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Halftone</title>
+  <meta name="description" content="Small digital goods, paid in Nano.">
+  <link rel="icon" href="/assets/covers/atlas.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/fonts.css">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script src="/js/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="/" data-link>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span data-store-name>Halftone</span>
+      </a>
+      <button class="cart-button" type="button" data-open-cart aria-controls="cart" aria-expanded="false">
+        Cart <span class="cart-count" data-cart-count>0</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="announcement" data-announcement hidden></div>
+
+  <main id="main" class="wrap" tabindex="-1">
+    <noscript><p class="notice">Halftone needs JavaScript to show the store.</p></noscript>
+    <div data-view aria-live="polite"></div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span data-store-name>Halftone</span>
+      <span data-support></span>
+    </div>
+  </footer>
+
+  <aside id="cart" class="cart" aria-label="Shopping cart" hidden>
+    <div class="cart-panel">
+      <div class="cart-head">
+        <h2>Your cart</h2>
+        <button class="icon-button" type="button" data-close-cart aria-label="Close cart">&times;</button>
+      </div>
+      <ul class="cart-items" data-cart-items></ul>
+      <p class="cart-empty" data-cart-empty>Your cart is empty. Add something you can use today.</p>
+      <form class="checkout" data-checkout novalidate>
+        <div class="cart-total"><span>Total</span><strong data-cart-total>$0.00</strong></div>
+        <label class="field">
+          <span>Email for your receipt and download links</span>
+          <input type="email" name="email" autocomplete="email" required maxlength="254" placeholder="you@example.com">
+        </label>
+        <p class="form-error" data-checkout-error role="alert" hidden></p>
+        <button class="button primary wide" type="submit" data-checkout-button>Pay with Nano</button>
+        <p class="fine-print">You will get a Nano address and a payment link. Downloads unlock as soon as the payment confirms.</p>
+      </form>
+    </div>
+  </aside>
+  <div class="scrim" data-scrim hidden></div>
+
+  <template id="tpl-catalog">
+    <section class="hero">
+      <p class="eyebrow">Digital goods · Paid in Nano</p>
+      <h1 data-hero-title></h1>
+      <p class="lede" data-hero-tagline></p>
+    </section>
+    <div class="catalog-head">
+      <h2>Catalog</h2>
+      <p class="muted" data-product-count></p>
+    </div>
+    <div class="grid" data-grid></div>
+  </template>
+
+  <template id="tpl-order">
+    <section class="order">
+      <a class="back" href="/" data-link>&larr; Back to the store</a>
+      <p class="eyebrow">Order <span data-order-number></span></p>
+      <h1 data-order-heading>Loading your order&hellip;</h1>
+      <p class="lede" data-order-message></p>
+      <div class="payment" data-payment hidden>
+        <div class="payment-row"><span>Send exactly</span><strong data-pay-amount></strong></div>
+        <div class="payment-row"><span>To this Nano address</span><code class="address" data-pay-address></code></div>
+        <div class="payment-actions">
+          <a class="button primary" data-pay-link href="#" target="_blank" rel="noopener" hidden>Open payment page</a>
+          <button class="button" type="button" data-copy-address>Copy address</button>
+        </div>
+        <p class="fine-print">Send the exact amount in XNO. Downloads unlock automatically once the payment is confirmed.</p>
+      </div>
+      <h2 class="items-title">Items</h2>
+      <ul class="order-items" data-order-items></ul>
+      <p class="fine-print" data-order-support></p>
+    </section>
+  </template>
+
+  <template id="tpl-not-found">
+    <section class="order">
+      <h1>Page not found</h1>
+      <p class="lede">That page does not exist. <a href="/" data-link>Return to the store</a>.</p>
+    </section>
+  </template>
+</body>
+</html>

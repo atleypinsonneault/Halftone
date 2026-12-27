@@ -1,0 +1,22 @@
+{
+  "name": "halftone-nano-store",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A polished digital-goods storefront with Nano checkout via Nanswap Pay and a secure admin dashboard.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "multer": "^2.5.0"
+  }
+}

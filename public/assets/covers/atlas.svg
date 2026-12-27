@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="Atlas Icon System cover">
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="2.2" fill="#F7F2E7" opacity=".5"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="1000" fill="#2440FF"/>
+  <rect x="0" y="0" width="800" height="1000" fill="url(#dots)" opacity=".25"/>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="18" fill="#F7F2E7" letter-spacing="1.5">
+    <text x="56" y="68">HALFTONE EDITIONS</text>
+    <text x="744" y="68" text-anchor="end">NO. 01 — 2026</text>
+  </g>
+  <line x1="56" y1="92" x2="744" y2="92" stroke="#F7F2E7" stroke-width="2"/>
+  <g stroke="#F7F2E7" stroke-width="10" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- row 1 -->
+    <circle cx="140" cy="190" r="62" fill="#D8FF3E" stroke="#D8FF3E"/>
+    <rect x="240" y="128" width="126" height="126" rx="8"/>
+    <path d="M480 130 L568 254 L392 254 Z"/>
+    <g transform="translate(650 191)">
+      <line x1="-62" y1="0" x2="62" y2="0"/><line x1="0" y1="-62" x2="0" y2="62"/>
+      <line x1="-44" y1="-44" x2="44" y2="44"/><line x1="44" y1="-44" x2="-44" y2="44"/>
+      <circle cx="0" cy="0" r="22" fill="#2440FF" stroke="#D8FF3E"/>
+    </g>
+    <!-- row 2 -->
+    <path d="M86 402 A56 56 0 0 1 194 402 Z" fill="#D8FF3E" stroke="#D8FF3E"/>
+    <path d="M310 318 L378 386 L310 454 L242 386 Z" fill="#F7F2E7" stroke="#F7F2E7"/>
+    <g transform="translate(480 386)" stroke="#D8FF3E" stroke-width="16">
+      <line x1="-58" y1="0" x2="58" y2="0"/><line x1="0" y1="-58" x2="0" y2="58"/>
+    </g>
+    <circle cx="650" cy="386" r="66" stroke="#F7F2E7" stroke-width="8"/>
+    <circle cx="650" cy="386" r="34" stroke="#D8FF3E" stroke-width="8"/>
+    <circle cx="650" cy="386" r="8" fill="#F7F2E7" stroke="none"/>
+    <!-- row 3 -->
+    <path d="M84 520 L196 632 M196 520 L84 632" stroke="#F7F2E7" stroke-width="14"/>
+    <g stroke="#F7F2E7" stroke-width="12">
+      <line x1="238" y1="550" x2="382" y2="550"/><line x1="238" y1="584" x2="382" y2="584"/><line x1="238" y1="618" x2="382" y2="618"/>
+    </g>
+    <g transform="translate(480 580)">
+      <path d="M-72 0 Q0 -64 72 0 Q0 64 -72 0 Z" stroke="#F7F2E7" stroke-width="9"/>
+      <circle cx="0" cy="0" r="26" fill="#D8FF3E" stroke="#D8FF3E"/>
+      <circle cx="0" cy="0" r="10" fill="#2440FF" stroke="none"/>
+    </g>
+    <g fill="#D8FF3E" stroke="none">
+      <circle cx="610" cy="524" r="14"/><circle cx="694" cy="524" r="14"/>
+      <circle cx="610" cy="608" r="14"/><circle cx="694" cy="608" r="14"/>
+    </g>
+    <!-- row 4 -->
+    <g transform="translate(140 752)" stroke="#D8FF3E" stroke-width="11">
+      <line x1="-62" y1="62" x2="62" y2="-62"/><path d="M-8 -62 L62 -62 L62 8"/>
+    </g>
+    <g transform="translate(310 752)">
+      <rect x="-64" y="-64" width="128" height="128" rx="64" stroke="#F7F2E7" stroke-width="9"/>
+      <rect x="-30" y="-30" width="60" height="60" rx="6" fill="#F7F2E7" stroke="none" transform="rotate(45)"/>
+    </g>
+    <g transform="translate(480 752)" stroke="#F7F2E7" stroke-width="9">
+      <path d="M-70 -42 Q0 -90 70 -42 M-70 0 Q0 -48 70 0 M-70 42 Q0 -6 70 42"/>
+    </g>
+    <g transform="translate(650 752)" stroke="#F7F2E7" stroke-width="9">
+      <path d="M-56 -56 L56 56 M-56 56 L56 -56"/>
+      <circle cx="0" cy="0" r="66" stroke="#D8FF3E" stroke-width="8"/>
+    </g>
+  </g>
+  <text x="44" y="926" font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900" font-size="166" letter-spacing="-7" fill="#F7F2E7">ATLAS</text>
+  <g font-family="'Courier New', Courier, monospace" font-weight="700" font-size="16" fill="#F7F2E7" letter-spacing="1.2">
+    <text x="56" y="962">48 VECTOR MARKS · EDITABLE SVG</text>
+    <text x="744" y="962" text-anchor="end">01 / 06</text>
+  </g>
+</svg>
