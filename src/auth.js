@@ -103,8 +103,8 @@ export function createAuth({ db, config }) {
     return typeof token === 'string' && /^[A-Za-z0-9_-]{20,200}$/.test(token) ? token : null;
   }
 
-  function cleanupExpiredSessions() {
-    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso());
+  async function cleanupExpiredSessions() {
+    await db.query('DELETE FROM sessions WHERE expires_at <= $1', [nowIso()]);
   }
 
   function setSessionCookie(res, token) {
@@ -115,52 +115,53 @@ export function createAuth({ db, config }) {
     res.clearCookie(COOKIE_NAME, cookieOptions);
   }
 
-  function createSession(adminId) {
-    cleanupExpiredSessions();
+  async function createSession(adminId, exec = db) {
+    await cleanupExpiredSessions();
     const token = randomToken(32);
     const now = new Date();
     const expires = new Date(now.getTime() + config.sessionTtlMs);
-    db.prepare('INSERT INTO sessions (token_hash, admin_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-      hashSessionToken(token),
-      adminId,
-      now.toISOString(),
-      expires.toISOString()
+    await exec.query(
+      'INSERT INTO sessions (token_hash, admin_id, created_at, expires_at) VALUES ($1, $2, $3, $4)',
+      [hashSessionToken(token), adminId, now.toISOString(), expires.toISOString()]
     );
     return token;
   }
 
-  function getAdminFromRequest(req) {
+  async function getAdminFromRequest(req) {
     const token = getSessionToken(req);
     if (!token) return null;
-    cleanupExpiredSessions();
-    const row = db
-      .prepare(
-        `SELECT a.id, a.email, s.expires_at AS session_expires_at
-           FROM sessions s
-           JOIN admins a ON a.id = s.admin_id
-          WHERE s.token_hash = ? AND s.expires_at > ?`
-      )
-      .get(hashSessionToken(token), nowIso());
-    return row || null;
+    await cleanupExpiredSessions();
+    const { rows } = await db.query(
+      `SELECT a.id, a.email, s.expires_at AS session_expires_at
+         FROM sessions s
+         JOIN admins a ON a.id = s.admin_id
+        WHERE s.token_hash = $1 AND s.expires_at > $2`,
+      [hashSessionToken(token), nowIso()]
+    );
+    return rows[0] || null;
   }
 
-  function requireAdmin(req, res, next) {
-    const admin = getAdminFromRequest(req);
-    if (!admin) {
-      clearSessionCookie(res);
-      return res.status(401).json({ error: 'Please sign in to continue.' });
+  async function requireAdmin(req, res, next) {
+    try {
+      const admin = await getAdminFromRequest(req);
+      if (!admin) {
+        clearSessionCookie(res);
+        return res.status(401).json({ error: 'Please sign in to continue.' });
+      }
+      req.admin = { id: admin.id, email: admin.email };
+      return next();
+    } catch (err) {
+      return next(err);
     }
-    req.admin = { id: admin.id, email: admin.email };
-    return next();
   }
 
-  function destroySession(req) {
+  async function destroySession(req) {
     const token = getSessionToken(req);
-    if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+    if (token) await db.query('DELETE FROM sessions WHERE token_hash = $1', [hashSessionToken(token)]);
   }
 
-  function destroyAllSessions(adminId) {
-    db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(adminId);
+  async function destroyAllSessions(adminId, exec = db) {
+    await exec.query('DELETE FROM sessions WHERE admin_id = $1', [adminId]);
   }
 
   return {
