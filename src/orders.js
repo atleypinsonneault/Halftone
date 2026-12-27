@@ -237,7 +237,7 @@ export function createOrderService({ db, config, nanswap, logger = console }) {
     }
     if (orderId === null) throw new HttpError(500, 'Could not create the order. Please try again.');
 
-    const orderPage = `${config.appUrl}/order/${publicToken}`;
+    const orderPage = `${config.appUrl}/orders/${publicToken}`;
     const invoiceRequest = {
       priceAmount: Number(centsToAmount(subtotalCents)),
       priceCurrency: currency,
