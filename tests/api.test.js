@@ -7,6 +7,7 @@ import http from 'node:http';
 import { createApp } from '../src/app.js';
 import { mapPaymentStatus, signWebhookPayload, verifyWebhookSignature } from '../src/nanswap.js';
 
+const APP_URL = 'http://127.0.0.1:3999';
 const WEBHOOK_SECRET = 'whsec_test_secret';
 const API_KEY = 'nsp_test_key';
 const ADMIN_EMAIL = 'owner@example.com';
@@ -95,7 +96,7 @@ before(async () => {
     NODE_ENV: 'test',
     PORT: '3999',
     DATA_DIR: dataDir,
-    APP_URL: 'http://127.0.0.1',
+    APP_URL,
     ADMIN_EMAIL,
     ADMIN_SIGNUP_CODE: SIGNUP_CODE,
     NANSWAP_PAY_API_KEY: API_KEY,
@@ -172,6 +173,9 @@ test('creating an order calls Nanswap with the order number and XNO payin', asyn
   assert.equal(sent.priceAmount, product.priceUsd);
   assert.equal(sent.priceCurrency, 'USD');
   assert.equal(lastInvoiceHeaders['x-nanswap-pay-key'], API_KEY);
+  // Return links must point at the real order page route, or Nanswap's "Return" button breaks.
+  assert.equal(sent.successUrl, `${APP_URL}/orders/${order.token}?status=success`);
+  assert.equal(sent.cancelUrl, `${APP_URL}/orders/${order.token}?status=cancelled`);
 });
 
 test('download is locked until the order is paid (403 payment_required)', async () => {
